@@ -1,20 +1,28 @@
 package com.nearshare.api.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.header.writers.XXssProtectionHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
 
 @Configuration
+@EnableWebSecurity
 public class SecurityConfig {
 
-    @org.springframework.beans.factory.annotation.Value("${app.cors.allowed-origins}")
+    // Added safe default fallback so startup never crashes if property is missing
+    @Value("${app.cors.allowed-origins:http://localhost:5173}")
     private List<String> allowedOrigins;
 
     @Bean
@@ -25,52 +33,43 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
-                // 1. Disable CSRF (Critical for POST APIs)
+                // Stateless REST APIs using Bearer JWTs do not use session cookies, making CSRF disable safe
                 .csrf(csrf -> csrf.disable())
-
-                // 2. Enable CORS with the source defined below
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
 
-                // 3. Security Headers
+                // Hardened Security Headers
                 .headers(headers -> headers
                         .frameOptions(frame -> frame.sameOrigin())
-                        .xssProtection(xss -> xss.headerValue(org.springframework.security.web.header.writers.XXssProtectionHeaderWriter.HeaderValue.ENABLED_MODE_BLOCK))
-                        .contentSecurityPolicy(csp -> csp.policyDirectives("default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://*.tile.openstreetmap.org https://images.unsplash.com https://via.placeholder.com https://placehold.co https://lh3.googleusercontent.com; connect-src 'self' http://localhost:8080 https://accounts.google.com https://oauth2.googleapis.com; frame-src 'self' https://accounts.google.com;"))
+                        .xssProtection(xss -> xss.headerValue(XXssProtectionHeaderWriter.HeaderValue.DISABLED))
+                        .contentSecurityPolicy(csp -> csp.policyDirectives(
+                                "default-src 'self'; " +
+                                "script-src 'self' https://accounts.google.com; " +
+                                "style-src 'self' https://fonts.googleapis.com; " +
+                                "font-src 'self' https://fonts.gstatic.com; " +
+                                "img-src 'self' data: https://*.tile.openstreetmap.org https://images.unsplash.com https://placehold.co https://lh3.googleusercontent.com; " +
+                                "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com; " +
+                                "frame-src 'self' https://accounts.google.com;"
+                        ))
                 )
 
-                // 4. Define Public URLs (Allow these without login check)
+                // Principle of Least Privilege: only public read/auth endpoints are open
                 .authorizeHttpRequests(auth -> auth
-
-                        // Auth (Login/Register)
                         .requestMatchers("/api/auth/**").permitAll()
-
-                        // ✅ Listings (View and Create)
-                        .requestMatchers("/api/listings/**").permitAll()
-
-                        // ✅ File Uploads (For images)
-                        .requestMatchers("/api/upload/**").permitAll()
-
-                        // ✅ Serve Images (View uploaded pictures)
-                        .requestMatchers("/uploads/**").permitAll()
-
-                        // Allow everything else for now (Development Mode)
-                        // Change this to .authenticated() later when JWT is ready
-                        .anyRequest().permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/listings/**", "/uploads/**").permitAll()
+                        .requestMatchers("/api/upload/**").authenticated()
+                        .anyRequest().authenticated()
                 );
 
         return http.build();
     }
 
-    // CORS Configuration (Essential for React to talk to Spring Boot)
     @Bean
-    public UrlBasedCorsConfigurationSource corsConfigurationSource() {
+    public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-
-        // Dynamic CORS origin patterns based on properties configuration
-        configuration.setAllowedOriginPatterns(allowedOrigins);
-
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("*"));
+        configuration.setAllowedOrigins(allowedOrigins);
+        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With"));
         configuration.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
